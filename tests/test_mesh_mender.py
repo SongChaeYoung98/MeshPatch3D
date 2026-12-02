@@ -12,6 +12,7 @@ import pytest
 from cli import main as cli_main
 from mesh_mender.detect import detect_holes
 from mesh_mender.pipeline import MenderConfig, run_mesh_mender
+from mesh_mender.reconstruct import ReconstructionConfig, reconstruct
 
 
 def _punch_vertex_ring_hole(
@@ -427,6 +428,27 @@ def test_mesh_without_colors_uses_color_pcd_for_all_vertices(tmp_path: Path) -> 
     assert colored.has_vertex_colors()
     assert np.allclose(np.asarray(colored.vertex_colors), [0.2, 0.4, 0.8], atol=1e-5)
     assert report.processing["quality"]["colored_vertex_ratio"] == 1.0
+
+
+def test_point_cloud_reconstruction_restores_color(tmp_path: Path) -> None:
+    sphere = o3d.geometry.TriangleMesh.create_sphere(radius=1.0, resolution=24)
+    cloud = sphere.sample_points_uniformly(number_of_points=3000)
+    cloud.colors = o3d.utility.Vector3dVector(np.tile([[0.8, 0.2, 0.1]], (3000, 1)))
+    lidar = tmp_path / "lidar.ply"
+    color = tmp_path / "color.ply"
+    region = tmp_path / "region.ply"
+    output = tmp_path / "reconstructed.ply"
+    report_path = tmp_path / "reconstruct.json"
+    o3d.io.write_point_cloud(str(lidar), cloud)
+    o3d.io.write_point_cloud(str(color), cloud)
+    o3d.io.write_triangle_mesh(str(region), sphere)
+    result = reconstruct(ReconstructionConfig(lidar, color, region, output, report_path,
+                                               crop_margin=0.2, voxel=0.08, poisson_depth=6,
+                                               density_trim_quantile=0.02))
+    restored = o3d.io.read_triangle_mesh(str(output))
+    assert len(restored.triangles) > 100
+    assert restored.has_vertex_colors()
+    assert result["final"]["colored_vertex_ratio"] > 0.8
 
 
 def test_open_boundary_skipped_by_default_and_filled_with_flag(tmp_path: Path) -> None:

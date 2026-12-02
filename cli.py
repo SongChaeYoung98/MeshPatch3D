@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Sequence
 
 from mesh_mender.pipeline import MenderConfig, run_mesh_mender
+from mesh_mender.reconstruct import ReconstructionConfig, reconstruct
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -164,8 +166,37 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
+    effective_argv = list(argv) if argv is not None else sys.argv[1:]
+    if effective_argv and effective_argv[0] == "reconstruct":
+        parser = argparse.ArgumentParser(prog="mesh-mender reconstruct")
+        parser.add_argument("--lidar", type=Path, required=True)
+        parser.add_argument("--color", type=Path, required=True)
+        parser.add_argument("--region-mesh", type=Path, required=True)
+        parser.add_argument("-o", "--output", type=Path, default=Path("out/reconstructed.ply"))
+        parser.add_argument("-r", "--report", type=Path, default=Path("out/reconstruct_report.json"))
+        parser.add_argument("--crop-margin", type=float, default=0.05)
+        parser.add_argument("--voxel", type=float, default=0.003)
+        parser.add_argument("--sor-neighbors", type=int, default=30)
+        parser.add_argument("--sor-std", type=float, default=2.0)
+        parser.add_argument("--poisson-depth", type=int, default=10)
+        parser.add_argument("--density-trim-quantile", type=float, default=0.08)
+        parser.add_argument("--max-extrapolation", type=float, default=None)
+        parser.add_argument("--min-component-ratio", type=float, default=0.01)
+        parser.add_argument("--color-max-dist-factor", type=float, default=5.0)
+        args = parser.parse_args(effective_argv[1:])
+        config = ReconstructionConfig(args.lidar, args.color, args.region_mesh, args.output, args.report,
+                                      args.crop_margin, args.voxel, args.sor_neighbors, args.sor_std,
+                                      args.poisson_depth, args.density_trim_quantile, args.max_extrapolation,
+                                      args.min_component_ratio, args.color_max_dist_factor)
+        try:
+            result = reconstruct(config)
+            print(json.dumps(result, indent=2, default=str))
+            return 0
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(effective_argv)
 
     config = MenderConfig(
         input_path=args.input,

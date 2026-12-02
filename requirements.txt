@@ -1,0 +1,5 @@
+open3d>=0.18.0
+numpy>=1.24.0
+
+# Optional dependency for advanced small-hole filling:
+# pymeshlab>=2023.12

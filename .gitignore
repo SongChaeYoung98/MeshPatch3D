@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.pytest-tmp/
+.pytest_run*/
+.pytest_tmp*/
+out/
+data/
+*.egg-info/
+dist/
+build/
+.DS_Store

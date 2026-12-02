@@ -183,11 +183,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.add_argument("--max-extrapolation", type=float, default=None)
         parser.add_argument("--min-component-ratio", type=float, default=0.01)
         parser.add_argument("--color-max-dist-factor", type=float, default=5.0)
+        parser.add_argument("--smooth", action="store_true", help="Enable the smoothing preset.")
+        parser.add_argument("--mls-radius", type=float, default=None)
+        parser.add_argument("--taubin-iters", type=int, default=20)
+        parser.add_argument("--target-triangles", type=int, default=500000)
         args = parser.parse_args(effective_argv[1:])
+        if args.smooth:
+            args.voxel = 0.005
+            args.poisson_depth = 8
+            args.sor_std = 1.5
         config = ReconstructionConfig(args.lidar, args.color, args.region_mesh, args.output, args.report,
                                       args.crop_margin, args.voxel, args.sor_neighbors, args.sor_std,
                                       args.poisson_depth, args.density_trim_quantile, args.max_extrapolation,
-                                      args.min_component_ratio, args.color_max_dist_factor)
+                                      args.min_component_ratio, args.color_max_dist_factor,
+                                      args.smooth, args.mls_radius, args.taubin_iters, args.target_triangles)
         try:
             result = reconstruct(config)
             print(json.dumps(result, indent=2, default=str))

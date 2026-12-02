@@ -28,6 +28,10 @@ class ReconstructionConfig:
     max_extrapolation: float | None = None
     min_component_ratio: float = 0.01
     color_max_dist_factor: float = 5.0
+    smooth: bool = False
+    mls_radius: float | None = None
+    taubin_iters: int = 20
+    target_triangles: int = 500000
 
 
 def _read_crop(path: Path, lower: np.ndarray, upper: np.ndarray) -> o3d.geometry.PointCloud:
@@ -55,6 +59,25 @@ def _mean_spacing(cloud: o3d.geometry.PointCloud) -> float:
     return float(np.mean(distances)) if distances else 0.0
 
 
+def _mls_project(cloud: o3d.geometry.PointCloud, radius: float) -> o3d.geometry.PointCloud:
+    points = np.asarray(cloud.points, dtype=np.float64)
+    tree = o3d.geometry.KDTreeFlann(cloud)
+    projected = points.copy()
+    for idx, point in enumerate(points):
+        count, neighbors, _ = tree.search_radius_vector_3d(point, radius)
+        if count >= 3:
+            local = points[np.asarray(neighbors, dtype=np.int64)]
+            center = local.mean(axis=0)
+            _, _, vectors = np.linalg.svd(local - center, full_matrices=False)
+            normal = vectors[-1]
+            projected[idx] = point - np.dot(point - center, normal) * normal
+    out = o3d.geometry.PointCloud()
+    out.points = o3d.utility.Vector3dVector(projected)
+    if cloud.has_colors():
+        out.colors = cloud.colors
+    return out
+
+
 def reconstruct(config: ReconstructionConfig) -> dict[str, Any]:
     started = time.perf_counter()
     timings: dict[str, float] = {}
@@ -79,6 +102,10 @@ def reconstruct(config: ReconstructionConfig) -> dict[str, Any]:
     tick = time.perf_counter()
     lidar = lidar.voxel_down_sample(config.voxel)
     counts["lidar_downsampled"] = len(lidar.points)
+    mls_radius = config.mls_radius if config.mls_radius is not None else 3.0 * config.voxel
+    if config.smooth:
+        lidar = _mls_project(lidar, mls_radius)
+        counts["lidar_after_mls"] = len(lidar.points)
     lidar, _ = lidar.remove_statistical_outlier(nb_neighbors=config.sor_neighbors, std_ratio=config.sor_std)
     counts["lidar_after_sor"] = len(lidar.points)
     spacing = _mean_spacing(lidar)
@@ -132,6 +159,15 @@ def reconstruct(config: ReconstructionConfig) -> dict[str, Any]:
     poisson.remove_duplicated_triangles()
     poisson.remove_unreferenced_vertices()
     poisson.compute_vertex_normals()
+    tick_smooth = time.perf_counter()
+    if config.smooth:
+        poisson = poisson.filter_smooth_taubin(number_of_iterations=config.taubin_iters)
+    timings["taubin_smoothing"] = time.perf_counter() - tick_smooth
+    counts["triangles_before_decimation"] = len(poisson.triangles)
+    if config.smooth and config.target_triangles > 0 and len(poisson.triangles) > config.target_triangles:
+        poisson = poisson.simplify_quadric_decimation(target_number_of_triangles=config.target_triangles)
+        poisson.compute_vertex_normals()
+    counts["triangles_after_decimation"] = len(poisson.triangles)
     timings["component_cleanup"] = time.perf_counter() - tick
 
     tick = time.perf_counter()
@@ -157,8 +193,8 @@ def reconstruct(config: ReconstructionConfig) -> dict[str, Any]:
         raise RuntimeError(f"Saved PLY missing RGB properties: {output}")
     boundary = len(poisson.get_non_manifold_edges(allow_boundary_edges=True))
     report = {
-        "parameters": {**config.__dict__, "max_extrapolation_used": max_extrapolation, "normal_radius": radius},
-        "point_counts": {"lidar_crop": counts["lidar_cropped"], "lidar_downsampled": counts["lidar_downsampled"], "lidar_after_sor": counts["lidar_after_sor"], "color_crop": counts["color_cropped"]},
+        "parameters": {**config.__dict__, "max_extrapolation_used": max_extrapolation, "normal_radius": radius, "mls_radius_used": mls_radius},
+        "point_counts": {"lidar_crop": counts["lidar_cropped"], "lidar_downsampled": counts["lidar_downsampled"], "lidar_after_mls": counts.get("lidar_after_mls", counts["lidar_downsampled"]), "lidar_after_sor": counts["lidar_after_sor"], "color_crop": counts["color_cropped"]},
         "poisson": {"vertices": counts["poisson_vertices"], "triangles": counts["poisson_triangles"], "trimmed_triangle_ratio": 1.0 - len(poisson.triangles) / max(counts["poisson_triangles"], 1)},
         "final": {"vertices": len(poisson.vertices), "triangles": len(poisson.triangles), "components": len(np.unique(np.asarray(poisson.cluster_connected_triangles()[0]))), "boundary_edge_count": boundary, "colored_vertex_ratio": colored_ratio},
         "normals_oriented": normals_oriented,

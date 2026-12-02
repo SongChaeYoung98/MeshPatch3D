@@ -444,7 +444,8 @@ def test_point_cloud_reconstruction_restores_color(tmp_path: Path) -> None:
     o3d.io.write_triangle_mesh(str(region), sphere)
     result = reconstruct(ReconstructionConfig(lidar, color, region, output, report_path,
                                                crop_margin=0.2, voxel=0.08, poisson_depth=6,
-                                               density_trim_quantile=0.02))
+                                               density_trim_quantile=0.02, smooth=True,
+                                               target_triangles=1000, taubin_iters=2))
     restored = o3d.io.read_triangle_mesh(str(output))
     assert len(restored.triangles) > 100
     assert restored.has_vertex_colors()

@@ -701,6 +701,7 @@ def fill_large_holes_poisson_merge(
     mean_edge_length: float,
     poisson_depth: int = 8,
     patch_gap_factor: float = 1.5,
+    stitch_tol_factor: float = 3.5,
     fill_open_boundaries: bool = False,
     lidar_pcd: o3d.geometry.PointCloud | None = None,
     lidar_radius: float | None = None,
@@ -961,6 +962,16 @@ def fill_large_holes_poisson_merge(
                 last_reject_reason = "stitching_failed"
                 continue
 
+            patch_loop_points = local_verts[[u for u, _ in closed_patch_loops[0]]]
+            rim_points = orig_verts[[u for u, _ in orig_loop]]
+            patch_to_rim = _min_dist_to_points_chunked(patch_loop_points, rim_points)
+            rim_to_patch = _min_dist_to_points_chunked(rim_points, patch_loop_points)
+            stitch_tolerance = max(stitch_tol_factor * mean_edge_length, 1e-8)
+            if np.mean(patch_to_rim <= stitch_tolerance) < 0.9 or np.mean(rim_to_patch <= stitch_tolerance) < 0.9:
+                discarded_here += 1
+                last_reject_reason = "stitching_failed"
+                continue
+
             # Safety check 2: Reject patches where most vertices overlap close to original surface
             local_surf_dists = _compute_surface_distances(mesh, local_verts)
             near_orig_frac = float(np.mean(local_surf_dists <= double_surface_dist))
@@ -1012,6 +1023,23 @@ def fill_large_holes_poisson_merge(
             chosen_loop,
             vert_offset,
         )
+        if not bridge_tris:
+            actions.append({"hole_id": h.hole_id, "classification": h.classification, "method": method_name,
+                            "status": "skipped", "reason": "stitching_failed", "lidar_points_used": per_hole_lidar_counts[h.hole_id],
+                            "discarded_fragments": discarded_here})
+            continue
+        rim_edge_set = {tuple(sorted((int(u), int(v)))) for u, v in orig_loop}
+        bridge_incidence: dict[tuple[int, int], int] = {}
+        for tri in bridge_tris:
+            for u, v in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+                edge = tuple(sorted((int(u), int(v))))
+                if edge[0] < vert_offset and edge[1] < vert_offset:
+                    bridge_incidence[edge] = bridge_incidence.get(edge, 0) + 1
+        if not all(bridge_incidence.get(edge, 0) >= 1 for edge in rim_edge_set):
+            actions.append({"hole_id": h.hole_id, "classification": h.classification, "method": method_name,
+                            "status": "skipped", "reason": "rim_edges_not_stitched", "lidar_points_used": per_hole_lidar_counts[h.hole_id],
+                            "discarded_fragments": discarded_here})
+            continue
         combined_tris.extend(bridge_tris)
         filled_any = True
 
@@ -1057,6 +1085,7 @@ def mend_mesh_holes(
     small_hole_backend: Literal["auto", "open3d", "pymeshlab"] = "auto",
     poisson_depth: int = 8,
     patch_gap_factor: float = 1.5,
+    stitch_tol_factor: float = 3.5,
     fill_open_boundaries: bool = False,
     lidar_pcd: o3d.geometry.PointCloud | None = None,
     lidar_radius: float | None = None,
@@ -1096,6 +1125,7 @@ def mend_mesh_holes(
             mean_edge_length=detection.mean_edge_length,
             poisson_depth=poisson_depth,
             patch_gap_factor=patch_gap_factor,
+            stitch_tol_factor=stitch_tol_factor,
             fill_open_boundaries=fill_open_boundaries,
             lidar_pcd=lidar_pcd,
             lidar_radius=lidar_radius,

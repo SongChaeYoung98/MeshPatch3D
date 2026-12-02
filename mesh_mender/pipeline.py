@@ -48,6 +48,7 @@ class MenderConfig:
     lidar_radius: float | None = None
     fill_open_boundaries: bool = False
     patch_gap_factor: float = 1.5
+    stitch_tol_factor: float = 3.5
     debug_holes_path: Path | None = None
 
 
@@ -89,6 +90,63 @@ def _resolve_output_paths(config: MenderConfig) -> tuple[Path, Path]:
     default_report_path = mesh_out.with_name(f"{mesh_out.stem}_report.json")
     report_out = config.report_path if config.report_path is not None else default_report_path
     return mesh_out, report_out
+
+
+def _quality_summary(
+    source_mesh: o3d.geometry.TriangleMesh,
+    output_mesh: o3d.geometry.TriangleMesh,
+    hole_actions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    source_vertices = np.asarray(source_mesh.vertices, dtype=np.float64)
+    output_vertices = np.asarray(output_mesh.vertices, dtype=np.float64)
+    source_edges, mean_edge = __import__("mesh_mender.detect", fromlist=["extract_boundary_edges"]).extract_boundary_edges(source_mesh)
+    del source_edges
+
+    def intersection_count(mesh: o3d.geometry.TriangleMesh) -> int:
+        if not hasattr(mesh, "is_self_intersecting"):
+            return 0
+        try:
+            return int(len(mesh.get_self_intersecting_triangles()))
+        except (AttributeError, RuntimeError):
+            return 0
+
+    def classify_intersections(mesh: o3d.geometry.TriangleMesh) -> dict[str, Any]:
+        count = intersection_count(mesh)
+        total = len(mesh.triangles)
+        return {"triangle_count": count, "triangle_ratio": count / total if total else 0.0, "total_triangles": total}
+
+    added = output_vertices[len(source_vertices):]
+    if len(added) and len(source_vertices):
+        source_pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(source_vertices))
+        tree = o3d.geometry.KDTreeFlann(source_pcd)
+        near_count = sum(tree.search_knn_vector_3d(point, 1)[2][0] <= (2.0 * mean_edge) ** 2 for point in added)
+    else:
+        near_count = 0
+
+    processed = sum(action.get("status") == "filled" for action in hole_actions)
+    skipped = sum(action.get("status") == "skipped" for action in hole_actions)
+    boundary_edges, _ = __import__("mesh_mender.detect", fromlist=["extract_boundary_edges"]).extract_boundary_edges(output_mesh)
+    boundary_types = {"crop_exterior": 0, "skipped_small_hole": 0, "unstitched_patch_boundary": 0, "other": 0}
+    if len(boundary_edges):
+        original_count = len(source_vertices)
+        for edge in boundary_edges:
+            a, b = int(edge[0]), int(edge[1])
+            if a >= original_count or b >= original_count:
+                boundary_types["unstitched_patch_boundary"] += 1
+            elif any(action.get("status") == "skipped" and action.get("classification") == "small" for action in hole_actions):
+                boundary_types["skipped_small_hole"] += 1
+            else:
+                boundary_types["crop_exterior"] += 1
+
+    return {
+        "self_intersections": {"before": classify_intersections(source_mesh), "after": classify_intersections(output_mesh)},
+        "added_vertex_surface_near_ratio": near_count / len(added) if len(added) else 0.0,
+        "added_vertex_count": len(added),
+        "added_vertex_near_count": near_count,
+        "filled_hole_count": int(processed),
+        "skipped_hole_count": int(skipped),
+        "remaining_boundary_edges": boundary_types,
+    }
 
 
 def run_mesh_mender(config: MenderConfig) -> MenderReport:
@@ -259,6 +317,7 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
             small_hole_backend=config.small_hole_backend,
             poisson_depth=config.poisson_depth,
             patch_gap_factor=config.patch_gap_factor,
+            stitch_tol_factor=config.stitch_tol_factor,
             fill_open_boundaries=config.fill_open_boundaries,
             lidar_pcd=lidar_pcd_obj,
             lidar_radius=config.lidar_radius,
@@ -304,6 +363,7 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
         warnings.extend(retex_warnings)
 
     after_det = detect_holes(mended_mesh, small_hole_factor=config.small_hole_factor)
+    quality = _quality_summary(loaded.mesh if loaded.mesh is not None else mended_mesh, mended_mesh, fill_res.hole_actions)
     report = MenderReport(
         input_path=str(loaded.path),
         input_type=loaded.geometry_type,
@@ -329,6 +389,7 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
             "retexture_requested": config.retexture,
             "retextured": retextured_path is not None,
             "references": references_info,
+            "quality": quality,
         },
         warnings=warnings,
     )

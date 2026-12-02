@@ -394,6 +394,9 @@ def test_reference_lidar_color_pcd_and_align_transform(tmp_path: Path) -> None:
     assert out_ply.exists()
     data = json.loads(report_json.read_text(encoding="utf-8"))
     assert data["after"]["boundary_edge_count"] == 0
+    assert "quality" in data["processing"]
+    assert data["processing"]["quality"]["self_intersections"]["before"]["triangle_ratio"] >= 0.0
+    assert "unstitched_patch_boundary" in data["processing"]["quality"]["remaining_boundary_edges"]
     assert "lidar_poisson_merge" in data["processing"]["methods_used"]
     assert data["processing"]["total_lidar_points_used"] > 0
     assert data["processing"]["color_source"] == "color_pcd"

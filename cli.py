@@ -155,6 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional output .ply path with vertex colors highlighting fills and remaining boundaries.",
     )
+    parser.add_argument("--stitch-tol-factor", type=float, default=3.5,
+                        help="Bidirectional 90% patch/rim stitch tolerance in mean-edge-length units (default: 3.5).")
     return parser
 
 
@@ -185,6 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lidar_radius=args.lidar_radius,
         fill_open_boundaries=args.fill_open_boundaries,
         patch_gap_factor=args.patch_gap_factor,
+        stitch_tol_factor=args.stitch_tol_factor,
         debug_holes_path=args.debug_holes,
     )
 

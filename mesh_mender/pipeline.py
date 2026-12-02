@@ -20,6 +20,7 @@ from .io_utils import (
     save_mesh,
     save_report,
     summarize_markers_json,
+    _ply_header_has_rgb,
 )
 
 
@@ -36,6 +37,7 @@ class MenderConfig:
     density_trim_quantile: float = 0.02
     interpolate_colors: bool = True
     color_neighbors: int = 4
+    color_max_dist_factor: float = 5.0
     retexture: bool = False
     mvs_path: Path | None = None
     texture_mesh_exe: Path | None = None
@@ -338,7 +340,15 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
 
     color_interpolated = False
     color_source = "none"
+    color_fallback_count = 0
     if config.interpolate_colors:
+        preserve_source = loaded.has_vertex_colors
+        source_mesh_for_scale = loaded.mesh if loaded.mesh is not None else None
+        if source_mesh_for_scale is not None:
+            _, color_mean_edge = extract_boundary_edges(source_mesh_for_scale)
+        else:
+            color_mean_edge = 0.0
+        max_color_distance = config.color_max_dist_factor * color_mean_edge if color_mean_edge > 0 else None
         mended_mesh, color_interpolated = interpolate_vertex_colors(
             mended_mesh,
             source_points=source_points,
@@ -346,11 +356,24 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
             k_neighbors=config.color_neighbors,
             color_pcd_points=color_pcd_points,
             color_pcd_colors=color_pcd_colors,
+            preserve_source_colors=preserve_source,
+            max_reference_distance=max_color_distance,
         )
+        if color_pcd_points is not None and max_color_distance is not None:
+            out_points = np.asarray(mended_mesh.vertices, dtype=np.float64)
+            ref_pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(color_pcd_points))
+            ref_tree = o3d.geometry.KDTreeFlann(ref_pcd)
+            color_fallback_count = sum(
+                not ref_tree.search_knn_vector_3d(point, 1)[0]
+                or np.sqrt(ref_tree.search_knn_vector_3d(point, 1)[2][0]) > max_color_distance
+                for point in out_points
+            )
         if color_interpolated:
             color_source = "color_pcd" if color_pcd_points is not None else "input_mesh"
 
     saved_mesh_path = save_mesh(mended_mesh, output_mesh_path)
+    if color_interpolated and not _ply_header_has_rgb(saved_mesh_path):
+        raise RuntimeError(f"Saved mesh is missing red/green/blue PLY properties: {saved_mesh_path}")
 
     saved_debug_holes_path: Path | None = None
     if config.debug_holes_path is not None:
@@ -375,6 +398,11 @@ def run_mesh_mender(config: MenderConfig) -> MenderReport:
 
     after_det = detect_holes(mended_mesh, small_hole_factor=config.small_hole_factor)
     quality = _quality_summary(loaded.mesh if loaded.mesh is not None else mended_mesh, mended_mesh, fill_res.hole_actions)
+    quality["colored_vertex_ratio"] = (
+        (len(mended_mesh.vertices) - color_fallback_count) / len(mended_mesh.vertices)
+        if mended_mesh.has_vertex_colors() and len(mended_mesh.vertices) else 0.0
+    )
+    quality["color_fallback_vertex_count"] = int(color_fallback_count)
     report = MenderReport(
         input_path=str(loaded.path),
         input_type=loaded.geometry_type,

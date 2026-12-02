@@ -103,8 +103,11 @@ def load_geometry(input_path: Path) -> LoadedGeometry:
     vertices = np.asarray(mesh.vertices)
     triangles = np.asarray(mesh.triangles)
 
+    header_colors = _ply_header_has_rgb(resolved) if suffix == ".ply" else False
     if len(triangles) > 0 and len(vertices) > 0:
         has_colors = mesh.has_vertex_colors() and len(mesh.vertex_colors) == len(vertices)
+        if suffix == ".ply":
+            has_colors = header_colors and has_colors
         return LoadedGeometry(
             path=resolved,
             geometry_type="mesh",
@@ -128,6 +131,18 @@ def load_geometry(input_path: Path) -> LoadedGeometry:
         )
 
     raise ValueError(f"Input mesh contains no valid triangles: {resolved}")
+
+
+def _ply_header_has_rgb(path: Path) -> bool:
+    with path.open("rb") as stream:
+        header = []
+        for raw_line in stream:
+            line = raw_line.decode("ascii", errors="ignore").strip().lower()
+            if line == "end_header":
+                break
+            header.append(line)
+    names = {line.split()[-1] for line in header if line.startswith("property") and len(line.split()) >= 3}
+    return {"red", "green", "blue"}.issubset(names)
 
 
 def save_mesh(mesh: o3d.geometry.TriangleMesh, output_path: Path) -> Path:

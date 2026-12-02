@@ -77,6 +77,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=4,
         help="Number of nearest neighbors for KD-Tree vertex color interpolation (default: 4).",
     )
+    parser.add_argument("--color-max-dist-factor", type=float, default=5.0,
+                        help="Maximum color-PCD nearest distance in mean-edge-length units (default: 5.0).")
     parser.add_argument(
         "--retexture",
         action="store_true",
@@ -175,6 +177,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         density_trim_quantile=args.density_trim_quantile,
         interpolate_colors=not args.no_color_interpolation,
         color_neighbors=args.color_neighbors,
+        color_max_dist_factor=args.color_max_dist_factor,
         retexture=args.retexture,
         mvs_path=args.mvs_path,
         texture_mesh_exe=args.texturemesh_exe,

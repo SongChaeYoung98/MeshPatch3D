@@ -410,6 +410,25 @@ def test_reference_lidar_color_pcd_and_align_transform(tmp_path: Path) -> None:
     assert any(a["lidar_points_used"] > 0 for a in data["processing"]["hole_actions"])
 
 
+def test_mesh_without_colors_uses_color_pcd_for_all_vertices(tmp_path: Path) -> None:
+    mesh = _make_colored_sphere(resolution=12)
+    mesh.vertex_colors = o3d.utility.Vector3dVector()
+    input_path = tmp_path / "plain.ply"
+    reference_path = tmp_path / "color.pcd"
+    output_path = tmp_path / "colored.ply"
+    report_path = tmp_path / "report.json"
+    reference = mesh.sample_points_uniformly(number_of_points=500)
+    reference.colors = o3d.utility.Vector3dVector(np.tile([[0.2, 0.4, 0.8]], (500, 1)))
+    o3d.io.write_triangle_mesh(str(input_path), mesh)
+    o3d.io.write_point_cloud(str(reference_path), reference)
+    report = run_mesh_mender(MenderConfig(input_path=input_path, output_path=output_path,
+                                          report_path=report_path, color_pcd=reference_path))
+    colored = o3d.io.read_triangle_mesh(str(output_path))
+    assert colored.has_vertex_colors()
+    assert np.allclose(np.asarray(colored.vertex_colors), [0.2, 0.4, 0.8], atol=1e-5)
+    assert report.processing["quality"]["colored_vertex_ratio"] == 1.0
+
+
 def test_open_boundary_skipped_by_default_and_filled_with_flag(tmp_path: Path) -> None:
     # Open half-sphere has a single non-closed or open-rim? Create a single open strip:
     # A 2x2 planar grid has 1 closed outer boundary; pinch-disconnect one edge or verify open loop detection.

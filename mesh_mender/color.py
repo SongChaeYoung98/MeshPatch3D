@@ -40,6 +40,8 @@ def interpolate_vertex_colors(
     k_neighbors: int = 4,
     color_pcd_points: np.ndarray | None = None,
     color_pcd_colors: np.ndarray | None = None,
+    preserve_source_colors: bool = True,
+    max_reference_distance: float | None = None,
 ) -> tuple[o3d.geometry.TriangleMesh, bool]:
     """Interpolate RGB vertex colors onto newly created vertices via KD-Tree k-NN.
 
@@ -82,14 +84,18 @@ def interpolate_vertex_colors(
     k_ref = max(1, min(k_neighbors, len(color_pcd_points))) if has_ref_colors and color_pcd_points is not None else 1
 
     for idx, pt in enumerate(target_verts):
-        if source_tree is not None and source_colors is not None:
+        if preserve_source_colors and source_tree is not None and source_colors is not None:
             found, nn_indices, sq_dists = source_tree.search_knn_vector_3d(pt, 1)
             if found > 0 and sq_dists[0] <= 1e-16:
                 out_colors[idx] = source_colors[int(nn_indices[0])]
                 continue
 
         if ref_tree is not None and color_pcd_colors is not None:
-            out_colors[idx] = _knn_idw_color(ref_tree, color_pcd_colors, pt, k_ref)
+            found, _, sq_dists = ref_tree.search_knn_vector_3d(pt, 1)
+            if found and max_reference_distance is not None and np.sqrt(sq_dists[0]) > max_reference_distance:
+                out_colors[idx] = np.array([0.5, 0.5, 0.5], dtype=np.float64)
+            else:
+                out_colors[idx] = _knn_idw_color(ref_tree, color_pcd_colors, pt, k_ref)
         elif source_tree is not None and source_colors is not None:
             out_colors[idx] = _knn_idw_color(source_tree, source_colors, pt, k_source)
         else:

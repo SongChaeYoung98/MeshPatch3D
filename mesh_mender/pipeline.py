@@ -10,8 +10,8 @@ import numpy as np
 import open3d as o3d
 
 from .color import build_debug_holes_mesh, interpolate_vertex_colors, retexture_with_openmvs
-from .detect import HoleDetectionResult, detect_holes
-from .fill import mend_mesh_holes, reconstruct_point_cloud_poisson
+from .detect import HoleDetectionResult, detect_holes, extract_boundary_edges
+from .fill import _compute_surface_distances, mend_mesh_holes, reconstruct_point_cloud_poisson
 from .io_utils import (
     crop_point_cloud_to_aabb,
     load_align_transform,
@@ -99,44 +99,53 @@ def _quality_summary(
 ) -> dict[str, Any]:
     source_vertices = np.asarray(source_mesh.vertices, dtype=np.float64)
     output_vertices = np.asarray(output_mesh.vertices, dtype=np.float64)
-    source_edges, mean_edge = __import__("mesh_mender.detect", fromlist=["extract_boundary_edges"]).extract_boundary_edges(source_mesh)
-    del source_edges
-
-    def intersection_count(mesh: o3d.geometry.TriangleMesh) -> int:
-        if not hasattr(mesh, "is_self_intersecting"):
-            return 0
-        try:
-            return int(len(mesh.get_self_intersecting_triangles()))
-        except (AttributeError, RuntimeError):
-            return 0
+    _, mean_edge = extract_boundary_edges(source_mesh)
 
     def classify_intersections(mesh: o3d.geometry.TriangleMesh) -> dict[str, Any]:
-        count = intersection_count(mesh)
         total = len(mesh.triangles)
-        return {"triangle_count": count, "triangle_ratio": count / total if total else 0.0, "total_triangles": total}
+        sample_limit = 100_000
+        sampled = total > sample_limit
+        if sampled:
+            rng = np.random.default_rng(0)
+            triangle_ids = np.sort(rng.choice(total, sample_limit, replace=False))
+            selected = np.asarray(mesh.triangles)[triangle_ids]
+            used_vertices, inverse = np.unique(selected.ravel(), return_inverse=True)
+            check_mesh = o3d.geometry.TriangleMesh()
+            check_mesh.vertices = o3d.utility.Vector3dVector(np.asarray(mesh.vertices)[used_vertices])
+            check_mesh.triangles = o3d.utility.Vector3iVector(inverse.reshape(-1, 3))
+        else:
+            check_mesh = mesh
+        try:
+            count = int(len(check_mesh.get_self_intersecting_triangles()))
+        except (AttributeError, RuntimeError):
+            count = 0
+        denominator = len(check_mesh.triangles)
+        ratio = count / denominator if denominator else 0.0
+        return {"triangle_count": int(round(ratio * total)) if sampled else count,
+                "triangle_ratio": ratio, "total_triangles": total, "sampled": sampled,
+                "sample_triangle_count": denominator}
 
     added = output_vertices[len(source_vertices):]
-    if len(added) and len(source_vertices):
-        source_pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(source_vertices))
-        tree = o3d.geometry.KDTreeFlann(source_pcd)
-        near_count = sum(tree.search_knn_vector_3d(point, 1)[2][0] <= (2.0 * mean_edge) ** 2 for point in added)
-    else:
-        near_count = 0
+    added_distances = _compute_surface_distances(source_mesh, added)
+    near_count = int(np.count_nonzero(added_distances <= 2.0 * mean_edge))
 
     processed = sum(action.get("status") == "filled" for action in hole_actions)
-    skipped = sum(action.get("status") == "skipped" for action in hole_actions)
-    boundary_edges, _ = __import__("mesh_mender.detect", fromlist=["extract_boundary_edges"]).extract_boundary_edges(output_mesh)
-    boundary_types = {"crop_exterior": 0, "skipped_small_hole": 0, "unstitched_patch_boundary": 0, "other": 0}
-    if len(boundary_edges):
-        original_count = len(source_vertices)
-        for edge in boundary_edges:
-            a, b = int(edge[0]), int(edge[1])
-            if a >= original_count or b >= original_count:
-                boundary_types["unstitched_patch_boundary"] += 1
-            elif any(action.get("status") == "skipped" and action.get("classification") == "small" for action in hole_actions):
-                boundary_types["skipped_small_hole"] += 1
-            else:
-                boundary_types["crop_exterior"] += 1
+    skipped_actions = [action for action in hole_actions if action.get("status") == "skipped"]
+    skipped = len(skipped_actions)
+    reason_counts: dict[str, int] = {}
+    for action in skipped_actions:
+        reason = str(action.get("method") if action.get("method") == "skipped_open_boundary" else action.get("reason", "unspecified"))
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    boundary_edges, _ = extract_boundary_edges(output_mesh)
+    boundary_types = {"crop_exterior_open_boundary": 0, "skipped_small_hole": 0, "unstitched_patch_boundary": 0}
+    added_vertex_mask = np.arange(len(output_vertices)) >= len(source_vertices)
+    for u, v in boundary_edges:
+        if added_vertex_mask[int(u)] or added_vertex_mask[int(v)]:
+            boundary_types["unstitched_patch_boundary"] += 1
+        elif any(a.get("status") == "skipped" and a.get("classification") == "small" for a in hole_actions):
+            boundary_types["skipped_small_hole"] += 1
+        else:
+            boundary_types["crop_exterior_open_boundary"] += 1
 
     return {
         "self_intersections": {"before": classify_intersections(source_mesh), "after": classify_intersections(output_mesh)},
@@ -145,6 +154,8 @@ def _quality_summary(
         "added_vertex_near_count": near_count,
         "filled_hole_count": int(processed),
         "skipped_hole_count": int(skipped),
+        "skipped_holes_by_reason": reason_counts,
+        "remaining_boundary_edge_count": len(boundary_edges),
         "remaining_boundary_edges": boundary_types,
     }
 

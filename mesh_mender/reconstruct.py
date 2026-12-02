@@ -72,7 +72,7 @@ def reconstruct(config: ReconstructionConfig) -> dict[str, Any]:
     color_cloud = _read_crop(config.color_path, lower, upper)
     counts["color_cropped"] = len(color_cloud.points)
     timings["crop"] = time.perf_counter() - tick
-    if not lidar.has_colors():
+    if not color_cloud.has_colors():
         raise ValueError("Color PCD has no RGB colors")
     lidar_points_before = len(lidar.points)
 
